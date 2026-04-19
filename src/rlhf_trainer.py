@@ -167,13 +167,14 @@ class VERLPolicyWrapper(nn.Module):
         # concatenate to get the full mask
         full_attention_mask = torch.cat([prompt_mask, generated_part_mask], dim=1)
         
-        
+        # after generating tokens from the model for given promps, we perform another forward pass on those 
+        # generated tokens
         with torch.no_grad():
             output = self.model(
                  input_ids = generated_ids,
                  attention_mask = full_attention_mask
              )
-        
+        # only interested in the logits for the tokens we generated (B,longest_gen,d)
         scores =  output.logits[:, prompt_lengths - 1 : -1, :]
         
         responses = self.tokenizer.batch_decode(
@@ -460,8 +461,8 @@ class VERLTrainer:
         Compute Generalized Advantage Estimation.
         
         Args:
-            rewards: Reward values
-            values: State values
+            rewards: Reward values (B,) 1 reward per sequence
+            values: State values (B,L) 1 value per token per sequence
             
         Returns:
             Tuple of (advantages, returns)
@@ -469,15 +470,24 @@ class VERLTrainer:
         # BEGIN ASSIGN7_2_1
         # TODO: Implement GAE computation.
         # HINT: For this assignment, think of each token as a step in a multi-step episode (like time steps in a trajectory).
+        expanded_rewards = torch.zeros_like(values)  # (B,L)
+        returns = torch.zeros_like(values)          # (B,L)
+        gamma = self.config.training.ppo_gamma
         # For each sequence in the batch:
-        #   - Create an expanded reward tensor (same shape as values), where only the last token position (according to attention_mask) has the sequence reward, and all earlier tokens are zero.
+        #   - Create an expanded reward tensor (same shape as values), where only the last token position (according to attention_mask) has the sequence reward, and all earlier tokens are zero.        
+        B = rewards.shape[0]
+        last_token_id = (attention_mask.sum(dim=1)-1).long() # (B,); ensure we have a valid index
+        expanded_rewards[torch.arange(B), last_token_id] = rewards
         #   - For each token position, compute returns as: returns[i] = reward[i + 1] + gamma * value[i + 1]
+        # need to shift reward and value to the left 1; returns[end] = 0 by convention
+        returns[:, :-1] = expanded_rewards[:, 1:] + gamma * values[:, 1:]
+                
         #   - Compute advantage for each token as: advantage[i] = returns[i] - value[i].
+        advantages = returns - values
         # Only compute these where the attention_mask is 1 (i.e., for valid tokens, not padding).
-        # END ASSIGN7_2_1
-        raise NotImplementedError("Need to implement GAE computation for Assignment 7")
-        
-        # END ASSIGN7_2_1
+        mask = attention_mask.float() # turn bools that are false to be 0
+        advantages = advantages*mask
+        returns = returns*mask
         
         return advantages, returns
     
@@ -542,12 +552,17 @@ class VERLTrainer:
             # BEGIN ASSIGN7_2_2
             # TODO: Compute PPO loss
             # 1. Compute probability ratio: exp(new_log_probs - old_log_probs)
+            p_ratio = torch.exp(new_log_probs - old_log_probs)
             # 2. Compute surrogate losses:
             #    - surr1 = ratio * advantages
             #    - surr2 = clipped_ratio * advantages (clip ratio between 1-eps and 1+eps)
+            surr1 = p_ratio*advantages
+            eps = self.config.verl.ppo_clip_eps
+            surr2 = torch.clamp(p_ratio, 1-eps, 1+eps)*advantages
             # 3. Policy loss = -min(surr1, surr2).mean()
+            policy_loss = -torch.min(surr1, surr2).mean()
             # 4. Compute entropy bonus from policy logits
-            raise NotImplementedError("Need to implement PPO loss computation for Assignment 7")
+            entropy = self._compute_entropy(scores)
             
             # END ASSIGN7_2_2
 
@@ -624,11 +639,13 @@ class VERLTrainer:
         # BEGIN ASSIGN7_2_3
         # TODO: Compute entropy from logits
         # 1. Convert logits to probabilities using softmax
+        probs = torch.softmax(logits, dim=-1)
         # 2. Convert logits to log_probabilities using log_softmax
+        log_probs = torch.log_softmax(logits, dim=-1)
         # 3. Compute entropy: -(probs * log_probs).sum(dim=-1)
+        entropy = -(probs * log_probs).sum(dim=-1)
         # 4. Return mean over sequence length
-        raise NotImplementedError("Need to implement entropy computation for Assignment 7")
-        
+        return entropy.mean()
         # END ASSIGN7_2_3
     
     def save_checkpoint(self, checkpoint_path: str, epoch: int, metrics: Dict[str, float]):

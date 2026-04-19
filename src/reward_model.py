@@ -118,12 +118,13 @@ class RewardModel(PreTrainedModel):
             inputs_embeds=inputs_embeds,
             return_dict=True,
         )
-        
+        # (B,layer,S,d) -> (B,S,d); only take the last hidden activation
         hidden_states = transformer_outputs.last_hidden_state
 
         # For BERT-like models, use [CLS] token
+        # (B,S,d) -> (B,d) for each sequence only take the classification token
         pooled_output = hidden_states[:, 0, :]
-
+        # (B,d) -> (B,); for each entry in the batch project to a scalar reward
         rewards = self.reward_head(pooled_output).squeeze(-1)
         
         if not return_dict:
@@ -281,11 +282,16 @@ class RewardModelTrainer:
         # TODO: Compute rewards for chosen and rejected responses
         # Get rewards using the model's forward pass
         # Compute ranking loss: chosen should have higher reward than rejected
+        
         # 1. Get rewards for chosen responses
+        chosen_r = self.model(**batch["chosen"], return_dict=True).rewards
         # 2. Get rewards for rejected responses
+        rejected_r = self.model(**batch["rejected"], return_dict=True).rewards
         # 3. Compute ranking loss: chosen should have higher reward than rejected
-
-        raise NotImplementedError("Need to implement loss computation for Assignment 7")
+        labels = torch.ones_like(chosen_r)
+        loss = self.loss_fn(chosen_r, rejected_r, labels)
+        
+        return loss, chosen_r, rejected_r
         # END ASSIGN7_1
     
     def train_step(self, batch: Dict) -> Dict[str, float]:
